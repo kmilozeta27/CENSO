@@ -219,6 +219,14 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         "  resulting in the range [250.0, 260.0, 270.0, 280.0, 290.0, 300.0].",
     )
     groups[1].add_argument(
+        "--multitemp",
+        dest="multitemp",
+        action="store_const",
+        const=True,
+        help="Additionally evaluate mRRHO/Gsolv (COSMO-RS) contributions for the "
+        "temperature range given by --trange, on top of --temperature.",
+    )
+    groups[1].add_argument(
         "--bhess",
         dest="bhess",
         action="store_const",

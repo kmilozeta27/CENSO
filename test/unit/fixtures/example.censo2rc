@@ -1,6 +1,10 @@
 [general]
 # Default temperature in Kelvin used for xtb and COSMOtherm
 temperature = 298.15
+# Additionally evaluate mRRHO/Gsolv (COSMO-RS) contributions over 'trange'
+multitemp = False
+# Temperature range [start, end, step] in Kelvin, only used if multitemp = True
+trange = [273.15, 373.15, 5.0]
 # Calculate thermal energy contributions using xtb
 evaluate_rrho = True
 # Solvation model used for rrho corrections
@@ -158,7 +162,7 @@ orca =
 # xtb binary path
 xtb =
 # TURBOMOLE path
-tm = /path/to/tm
+tm =
 # COSMOtherm path
 cosmotherm =
 # COSMORS parameter file (.ctd)

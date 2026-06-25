@@ -21,7 +21,7 @@ from .results import (
     RRHOResult,
     SPResult,
 )
-from ..utilities import Factory
+from ..utilities import Factory, frange
 from ..logging import setup_logger
 from ..assets import SOLVENTS
 from .processor import GenericProc
@@ -260,24 +260,30 @@ class XtbProc(GenericProc):
         # setup xcontrol
         with open(xcontrolpath, "w", newline=None) as xcout:
             xcout.write("$thermo\n")
-            # if config.multitemp:
-            #     trange = frange(
-            #         config.trange[0],
-            #         config.trange[1],
-            #         step=config.trange[2],
-            #     )
-            #
-            #     # Always append the fixed temperature to the trange so that it is the last value
-            #     # (important since --enso will make xtb give the G(T) value for this temperature)
-            #     assert config.temperature
-            #     trange.append(config.temperature)
-            #
-            #     # Write trange to the xcontrol file
-            #     xcout.write(f"    temp=" + ",".join([str(i) for i in trange]) + "\n")
-            #     if config.temperature in trange[:-1]:
-            #         trange = trange[:-1]
-            # else:
-            xcout.write(f"    temp={config.temperature}\n")
+            if config.multitemp:
+                trange = frange(
+                    config.trange[0],
+                    config.trange[1],
+                    step=config.trange[2],
+                )
+
+                # Always make sure that the fixed temperature is part of the
+                # range and is the last value in the list (important since
+                # --enso will make xtb give the G(T) value for this temperature).
+                # NOTE: do *not* blindly append config.temperature if it is
+                # already contained in trange - xtb does not tolerate duplicate
+                # temperatures in the 'temp=' list and silently mis-parses the
+                # range when it finds one (see grimme-lab/xtb#1158), which is
+                # why multitemp was removed in CENSO v2.
+                assert config.temperature
+                if config.temperature in trange:
+                    trange.remove(config.temperature)
+                trange.append(config.temperature)
+
+                # Write trange to the xcontrol file
+                xcout.write("    temp=" + ",".join([str(i) for i in trange]) + "\n")
+            else:
+                xcout.write(f"    temp={config.temperature}\n")
 
             xcout.write(f"    sthr={config.sthr}\n")
 
@@ -368,50 +374,50 @@ class XtbProc(GenericProc):
         with open(outputpath) as outputfile:
             lines = outputfile.readlines()
 
-        # if config.multitemp:
-        #     # get gibbs energy, enthalpy and entropy for given temperature range
-        #     # gibbs energy
-        #     gt: dict[float, float] = {}
-        #
-        #     # enthalpy
-        #     ht: dict[float, float] = {}
-        #
-        #     # Get Gibbs energy and enthalpy
-        #     for i, line in enumerate(lines):
-        #         if "T/K" in line:
-        #             for line2 in lines[i + 2 :]:
-        #                 if "----------------------------------" in line2:
-        #                     break
-        #
-        #                 temp = float(line2.split()[0])
-        #                 gt[temp] = float(line2.split()[4])
-        #                 ht[temp] = float(line2.split()[2])
-        #             break
-        #
-        #     # rotational entropy
-        #     rotS: dict[float, float] = {}
-        #
-        #     # Get rotational entropy
-        #     entropy_lines = [
-        #         (line, lines[i + 1]) for i, line in enumerate(lines) if "VIB" in line
-        #     ]
-        #     for line in entropy_lines:
-        #         temp = float(line[0].split()[0])
-        #         rotS[temp] = float(line[1].split()[4])
-        #
-        #     # check if xtb calculated the temperature range correctly
-        #     if not (
-        #         len(trange) == len(gt)
-        #         and len(trange) == len(ht)
-        #         and len(trange) == len(rotS)
-        #     ):
-        #         meta.success = False
-        #         meta.error = "xtb_trange_inconsistent"
-        #         return result, meta
-        #     else:
-        #         result.gibbs = gt
-        #         result.enthalpy = ht
-        #         result.entropy = rotS
+        if config.multitemp:
+            # get gibbs energy, enthalpy and entropy for given temperature range
+            # gibbs energy
+            gt: dict[float, float] = {}
+
+            # enthalpy
+            ht: dict[float, float] = {}
+
+            # Get Gibbs energy and enthalpy
+            for i, line in enumerate(lines):
+                if "T/K" in line:
+                    for line2 in lines[i + 2 :]:
+                        if "----------------------------------" in line2:
+                            break
+
+                        temp = float(line2.split()[0])
+                        gt[temp] = float(line2.split()[4])
+                        ht[temp] = float(line2.split()[2])
+                    break
+
+            # rotational entropy
+            rotS: dict[float, float] = {}
+
+            # Get rotational entropy
+            entropy_lines = [
+                (line, lines[i + 1]) for i, line in enumerate(lines) if "VIB" in line
+            ]
+            for line in entropy_lines:
+                temp = float(line[0].split()[0])
+                rotS[temp] = float(line[1].split()[4])
+
+            # check if xtb calculated the temperature range correctly
+            if not (
+                len(trange) == len(gt)
+                and len(trange) == len(ht)
+                and len(trange) == len(rotS)
+            ):
+                meta.success = False
+                meta.error = "xtb_trange_inconsistent"
+                return result, meta
+            else:
+                result.gibbs = gt
+                result.enthalpy = ht
+                result.entropy = rotS
 
         # Extract symmetry
         result.linear = next(
@@ -452,14 +458,20 @@ class XtbProc(GenericProc):
                 result.energy = data.get("ZPVE", 0.0)
                 result.gibbs[temp] = data.get("ZPVE", 0.0)
                 result.enthalpy[temp] = data.get("ZPVE", 0.0)
-                # if not config.multitemp:
-                result.entropy[temp] = 0.0  # set this to None for predictability (?)
+                if not config.multitemp:
+                    result.entropy[temp] = (
+                        0.0  # set this to None for predictability (?)
+                    )
             else:
                 result.energy = data.get("G(T)", 0.0)
                 result.gibbs[temp] = data.get("G(T)", 0.0)
-                # if not config.multitemp:
-                result.enthalpy[temp] = 0.0  # set this to None for predictability (?)
-                result.entropy[temp] = 0.0  # set this to None for predictability (?)
+                if not config.multitemp:
+                    result.enthalpy[temp] = (
+                        0.0  # set this to None for predictability (?)
+                    )
+                    result.entropy[temp] = (
+                        0.0  # set this to None for predictability (?)
+                    )
 
             # only determine symmetry if all the needed information is there
             if "point group" and "linear" in data:

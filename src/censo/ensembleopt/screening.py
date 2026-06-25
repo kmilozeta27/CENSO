@@ -16,7 +16,7 @@ from ..molecules import MoleculeData, Contributions
 from ..logging import setup_logger
 from ..parallel import execute
 from ..params import AU2KCAL, PLENGTH, GridLevel, Prog
-from ..utilities import h1, h2, printf, Factory, DataDump
+from ..utilities import h1, h2, printf, Factory, DataDump, frange
 from ..config import PartsConfig
 from ..config.parts import ScreeningConfig
 from ..config.job_config import RRHOJobConfig, SPJobConfig
@@ -61,6 +61,8 @@ def screening(
     proc = Factory[QmProc].create(config.screening.prog, "1_SCREENING")
 
     contributions_dict = {conf.name: Contributions() for conf in ensemble}
+    gsolvt_dict: dict[str, dict[float, float]] = {}
+    rrhot_dict: dict[str, dict[str, dict[float, float]]] = {}
     if not config.general.gas_phase and not config.screening.gsolv_included:
         # Calculate Gsolv using qm
         job_config = SPJobConfig(
@@ -72,8 +74,8 @@ def screening(
             gas_phase=False,
             solvent=config.general.solvent,
             sm=config.screening.sm,
-            # multitemp=config.general.multitemp,
-            # trange=config.general.trange,
+            multitemp=config.general.multitemp,
+            trange=config.general.trange,
             temperature=config.general.temperature,
             paths=config.paths,
         )
@@ -94,6 +96,10 @@ def screening(
         for conf in ensemble:
             contributions_dict[conf.name].gsolv = results[conf.name].gsolv
             contributions_dict[conf.name].energy = results[conf.name].energy_gas
+
+        if config.general.multitemp:
+            for conf in ensemble:
+                gsolvt_dict[conf.name] = results[conf.name].gsolvt
     else:
         # Run sp calculation
         sp_job_config = SPJobConfig(
@@ -149,6 +155,14 @@ def screening(
         for conf in ensemble:
             contributions_dict[conf.name].grrho = rrho_results[conf.name].energy
 
+        if config.general.multitemp:
+            for conf in ensemble:
+                rrhot_dict[conf.name] = {
+                    "gibbs": rrho_results[conf.name].gibbs,
+                    "enthalpy": rrho_results[conf.name].enthalpy,
+                    "entropy": rrho_results[conf.name].entropy,
+                }
+
     # Update molecules
     ensemble.update_contributions(contributions_dict)
 
@@ -168,7 +182,12 @@ def screening(
         ensemble.remove_conformers(cond=lambda conf: conf.gtot > threshold)
 
     # Print/write out results
-    results_dict = jsonify(ensemble, config.screening)
+    results_dict = jsonify(
+        ensemble,
+        config.screening,
+        gsolvt_dict=gsolvt_dict if config.general.multitemp else None,
+        rrhot_dict=rrhot_dict if config.general.multitemp else None,
+    )
     _write_results(ensemble, config, results_dict)
 
     return results_dict
@@ -260,16 +279,34 @@ def _write_results(
     )
     lines.append(f"{'temperature /K:':<15} {'avE(T) /a.u.':>14} {'avG(T) /a.u.':>14}")
 
-    # calculate averaged free enthalpy
-    avG = sum([boltzmann_populations[conf.name] * conf.gtot for conf in ensemble])
+    if config.general.multitemp:
+        trange = frange(
+            config.general.trange[0],
+            config.general.trange[1],
+            step=config.general.trange[2],
+        )
+        if config.general.temperature in trange:
+            trange.remove(config.general.temperature)
+        trange.append(config.general.temperature)
 
-    # calculate averaged free energy (?)
-    avE = sum([boltzmann_populations[conf.name] * conf.energy for conf in ensemble])
+        for T in trange:
+            boltzmann_T = ensemble.get_populations(T)
+            avG_T = sum(boltzmann_T[conf.name] * conf.gtot for conf in ensemble)
+            avE_T = sum(boltzmann_T[conf.name] * conf.energy for conf in ensemble)
+            lines.append(
+                f"{T:^15} {avE_T:>14.7f}  {avG_T:>14.7f}     <<==part1=="
+            )
+    else:
+        # calculate averaged free enthalpy
+        avG = sum([boltzmann_populations[conf.name] * conf.gtot for conf in ensemble])
 
-    # append the lines for the free energy/enthalpy
-    lines.append(
-        f"{config.general.temperature:^15} {avE:>14.7f}  {avG:>14.7f}     <<==part1=="
-    )
+        # calculate averaged free energy (?)
+        avE = sum([boltzmann_populations[conf.name] * conf.energy for conf in ensemble])
+
+        # append the lines for the free energy/enthalpy
+        lines.append(
+            f"{config.general.temperature:^15} {avE:>14.7f}  {avG:>14.7f}     <<==part1=="
+        )
     lines.append("".ljust(int(PLENGTH), "-"))
 
     # lines.append(f">>> END of {self.__class__.__name__} <<<".center(PLENGTH, " ") + "\n")
@@ -293,6 +330,8 @@ def jsonify(
     ensemble: EnsembleData,
     config: ScreeningConfig,
     fields: Callable[[MoleculeData], dict[str, Any]] | None = None,
+    gsolvt_dict: dict[str, dict[float, float]] | None = None,
+    rrhot_dict: dict[str, dict[str, dict[float, float]]] | None = None,
 ):
     """
     Convert ensemble data to JSON format for screening results.
@@ -303,6 +342,12 @@ def jsonify(
     :type config: ScreeningConfig
     :param fields: Optional callable to customize fields.
     :type fields: Callable[[MoleculeData], dict[str, Any]] | None
+    :param gsolvt_dict: Optional per-conformer Gsolv values for a range of
+        temperatures (only populated if 'multitemp' is enabled).
+    :type gsolvt_dict: dict[str, dict[float, float]] | None
+    :param rrhot_dict: Optional per-conformer gibbs/enthalpy/entropy values
+        for a range of temperatures (only populated if 'multitemp' is enabled).
+    :type rrhot_dict: dict[str, dict[str, dict[float, float]]] | None
     :return: JSON-serializable dictionary.
     :rtype: dict[str, Any]
     """
@@ -321,6 +366,10 @@ def jsonify(
 
     for conf in ensemble:
         dump.data.update(per_conf(conf))
+        if gsolvt_dict is not None and conf.name in gsolvt_dict:
+            dump.data[conf.name]["gsolvt"] = gsolvt_dict[conf.name]
+        if rrhot_dict is not None and conf.name in rrhot_dict:
+            dump.data[conf.name].update(rrhot_dict[conf.name])
 
     dump.settings = config.model_dump()
 

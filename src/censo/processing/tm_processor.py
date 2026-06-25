@@ -31,7 +31,7 @@ from ..params import (
     ENVIRON,
     USER_ASSETS_PATH,
 )
-from ..utilities import Factory
+from ..utilities import Factory, frange
 from ..config.job_config import NMRJobConfig, SPJobConfig, XTBOptJobConfig, RotJobConfig
 from ..assets import FUNCTIONALS, SOLVENTS
 
@@ -591,8 +591,8 @@ class TmProc(QmProc):
 
         if not config.sm or not config.solvent or not config.temperature:
             raise ValueError("sm, solvent, or temperature not set.")
-        # assert config.multitemp
-        # assert config.trange
+        if config.multitemp:
+            assert config.trange
 
         if config.sm in [TmSolvMod.COSMO, TmSolvMod.DCOSMORS]:
             # Non-COSMORS procedure:
@@ -725,22 +725,31 @@ class TmProc(QmProc):
 
             lines.append("f = out.cosmo\n")
 
-            # TODO: are these temperature dependent terms used somewhere?
-            # if config.multitemp:
-            #     trange = frange(
-            #         config.trange[0],
-            #         config.trange[1],
-            #         step=config.trange[2],
-            #     )
-            #
-            #     # Always append the fixed temperature to the trange so that it is the last value
-            #     trange.append(config.temperature)
-            #
-            #     # Write trange to the xcontrol file
-            #     for t in trange:
-            #         lines.append(f"henry xh={{{mix}}} tc={t - 273.15} Gsolv\n")
-            # else:
-            lines.append(f"henry xh={{{mix}}} tc={config.temperature - 273.15} Gsolv\n")
+            if config.multitemp:
+                assert config.trange
+                trange = frange(
+                    config.trange[0],
+                    config.trange[1],
+                    step=config.trange[2],
+                )
+
+                # Always make sure that the fixed temperature is part of the
+                # range and is the last value in the list. NOTE: do *not*
+                # blindly append config.temperature if it is already
+                # contained in trange - see the analogous note in
+                # XtbProc.xtb_rrho for why duplicate temperatures must be
+                # avoided.
+                if config.temperature in trange:
+                    trange.remove(config.temperature)
+                trange.append(config.temperature)
+
+                # Write trange to the cosmotherm input
+                for t in trange:
+                    lines.append(f"henry xh={{{mix}}} tc={t - 273.15} Gsolv\n")
+            else:
+                lines.append(
+                    f"henry xh={{{mix}}} tc={config.temperature - 273.15} Gsolv\n"
+                )
 
             with open(os.path.join(jobdir, "cosmotherm.inp"), "w") as f:
                 f.writelines(lines)
@@ -779,7 +788,8 @@ class TmProc(QmProc):
                     # Add volume work
                     gsolvt[temp] = float(line.split()[-1]) / AU2KCAL + vwork / AU2KCAL
 
-            # result.gsolvt = gsolvt
+            if config.multitemp:
+                result.gsolvt = gsolvt
             if config.temperature not in gsolvt:
                 logger.warning(
                     f"Job for {job.conf.name} failed. Gsolv not parsed correcly."

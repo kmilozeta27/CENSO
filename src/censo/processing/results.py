@@ -22,6 +22,8 @@ class GsolvResult(Result):
     """Results class for Gsolv calculations."""
 
     gsolv: float = 0.0
+    gsolvt: dict[float, float] = field(default_factory=dict)
+    """Gsolv values for a range of temperatures (only populated for COSMO-RS calculations with 'multitemp' enabled)."""
     energy_gas: float = 0.0
     energy_solv: float = 0.0
 
