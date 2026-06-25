@@ -114,10 +114,11 @@ class PathsConfig(BaseModel):
     def validate_cosmotherm(cls, value: str):
         """
         Validate the COSMOtherm executable path.
-
         :param value: The path to validate.
         :return: The validated path.
         """
+        if not value:          # ← esta línea
+            return value
         if not Path(value).is_file():
             raise ValueError(f"cosmotherm executable not found at {value}.")
         return value
